@@ -1,0 +1,8 @@
+venv/
+data/raw/
+data/processed/
+models/*.pt
+models/*.bin
+.env
+__pycache__/
+*.pyc

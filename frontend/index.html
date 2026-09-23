@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Preflight — Progress Review</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+	:root {
+		--bg: #0b0f14; --panel: #131a22; --panel-line: #232d38;
+		--fg: #e7edf3; --muted: #8a97a6;
+		--amber: #e8a33d; --green: #4fb87a; --dim: #3a4552;
+	}
+	@media (prefers-color-scheme: light) {
+		:root:not([data-theme="dark"]) {
+			--bg: #f5f4f1; --panel: #ffffff; --panel-line: #e2e0da;
+			--fg: #1a1f26; --muted: #5c6572; --dim: #cfd3d9;
+		}
+	}
+	:root[data-theme="light"] {
+		--bg: #f5f4f1; --panel: #ffffff; --panel-line: #e2e0da;
+		--fg: #1a1f26; --muted: #5c6572; --dim: #cfd3d9;
+	}
+	* { box-sizing: border-box; }
+	body {
+		margin: 0; background: var(--bg); color: var(--fg);
+		font-family: "IBM Plex Sans", system-ui, sans-serif;
+		line-height: 1.55;
+	}
+	.wrap { max-width: 760px; margin: 0 auto; padding: 3rem 1.5rem 5rem; }
+	header h1 { font-size: clamp(2.2rem, 6vw, 3rem); margin: 0 0 .5rem; letter-spacing: -0.01em; }
+	header p.sub { color: var(--muted); font-size: 1.05rem; max-width: 46ch; margin: 0 0 1.25rem; }
+	.status-pill {
+		display: inline-flex; align-items: center; gap: .5rem;
+		font-family: "IBM Plex Mono", monospace; font-size: .82rem;
+		color: var(--amber); border: 1px solid var(--panel-line);
+		background: var(--panel); padding: .4rem .8rem; border-radius: 3px;
+	}
+	.status-pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+	section { margin-top: 3.5rem; }
+	h2 { font-size: 1.1rem; font-weight: 600; margin: 0 0 1.25rem; border-bottom: 1px solid var(--panel-line); padding-bottom: .6rem; }
+	p.note { color: var(--muted); font-size: .95rem; }
+	.stage-strip { display: flex; flex-direction: column; border: 1px solid var(--panel-line); border-radius: 4px; overflow: hidden; }
+	.stage { display: flex; align-items: baseline; gap: .9rem; padding: .85rem 1rem; background: var(--panel); border-bottom: 1px solid var(--panel-line); }
+	.stage:last-child { border-bottom: none; }
+	.stage .glyph { font-family: "IBM Plex Mono", monospace; font-size: .95rem; width: 1.1rem; flex-shrink: 0; }
+	.stage.done .glyph { color: var(--green); }
+	.stage.progress .glyph { color: var(--amber); }
+	.stage.pending .glyph { color: var(--dim); }
+	.stage .name { font-weight: 500; min-width: 9.5rem; }
+	.stage.pending .name, .stage.pending .tech { color: var(--muted); }
+	.stage .tech { color: var(--muted); font-size: .88rem; font-family: "IBM Plex Mono", monospace; }
+	.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 1px; background: var(--panel-line); border: 1px solid var(--panel-line); border-radius: 4px; overflow: hidden; margin-bottom: 1.5rem; }
+	.stat { background: var(--panel); padding: 1.1rem 1rem; }
+	.stat .num { font-family: "IBM Plex Mono", monospace; font-size: 1.6rem; font-weight: 600; }
+	.stat .label { color: var(--muted); font-size: .82rem; margin-top: .2rem; }
+	.fix-list { list-style: none; margin: 0; padding: 0; }
+	.fix-list li { padding: .7rem 0; border-bottom: 1px solid var(--panel-line); font-size: .95rem; display: flex; gap: .7rem; }
+	.fix-list li:last-child { border-bottom: none; }
+	.fix-list .n { font-family: "IBM Plex Mono", monospace; color: var(--green); flex-shrink: 0; }
+	table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+	th, td { text-align: left; padding: .6rem .5rem; border-bottom: 1px solid var(--panel-line); }
+	th { color: var(--muted); font-weight: 500; font-size: .85rem; }
+	td.mono, th.mono { font-family: "IBM Plex Mono", monospace; }
+	ul.roadmap { margin: 0; padding-left: 1.2rem; }
+	ul.roadmap li { margin-bottom: .5rem; }
+	footer { margin-top: 4rem; color: var(--muted); font-size: .85rem; border-top: 1px solid var(--panel-line); padding-top: 1.25rem; }
+</style>
+</head>
+<body>
+<div class="wrap">
+	<header>
+		<h1>Preflight</h1>
+		<p class="sub">Predicting whether a pull request will break CI — from a model fine-tuned on real diffs, not a prompt to a frontier LLM.</p>
+		<span class="status-pill"><span class="dot"></span>Review 1 · mid-semester progress</span>
+	</header>
+	<section>
+		<h2>Pipeline</h2>
+		<div class="stage-strip">
+			<div class="stage done"><span class="glyph">●</span><span class="name">Data mining</span><span class="tech">12 repos · GitHub API</span></div>
+			<div class="stage done"><span class="glyph">●</span><span class="name">Baseline model</span><span class="tech">XGBoost, engineered features</span></div>
+			<div class="stage progress"><span class="glyph">◐</span><span class="name">Fine-tuned model</span><span class="tech">CodeBERT, in progress</span></div>
+			<div class="stage pending"><span class="glyph">○</span><span class="name">Evaluation</span><span class="tech">vs. baseline, vs. zero-shot LLM</span></div>
+			<div class="stage pending"><span class="glyph">○</span><span class="name">Serving API</span><span class="tech">FastAPI</span></div>
+			<div class="stage pending"><span class="glyph">○</span><span class="name">GitHub Action</span><span class="tech">posts risk score on PRs</span></div>
+		</div>
+	</section>
+	<section>
+		<h2>Dataset</h2>
+		<div class="stat-grid">
+			<div class="stat"><div class="num">12</div><div class="label">repos mined</div></div>
+			<div class="stat"><div class="num">12mo</div><div class="label">PR history</div></div>
+			<div class="stat"><div class="num">4,442</div><div class="label">clean records</div></div>
+			<div class="stat"><div class="num">15.2%</div><div class="label">CI fail rate</div></div>
+		</div>
+		<p class="note">Chronologically split — train 3,109 / val 666 / test 667 — so evaluation only ever sees PRs later than anything trained on, matching real deployment.</p>
+		<ul class="fix-list" style="margin-top:1.5rem">
+			<li><span class="n">01</span>Fork-originated PRs weren't being captured by GitHub's workflow-run API — mining rewritten to work from the PR side instead of the run side.</li>
+			<li><span class="n">02</span>CI labels were inflated by dependency-canary checks (Development Versions, Minimum Versions) that fail for reasons unrelated to code correctness — filtered out, fail rate corrected 38.4% → 15.3%.</li>
+			<li><span class="n">03</span>A second mislabeling source found specific to one repo — a PR-label bot check, not a code check — filtered, relabeled in place from stored data, no re-mining needed.</li>
+			<li><span class="n">04</span>67.8% of diffs exceeded CodeBERT's 512-token limit, driven mostly by docs and lockfiles rather than code — stripped before tokenizing.</li>
+		</ul>
+	</section>
+	<section>
+		<h2>Baseline results</h2>
+		<table>
+			<tr><th>Model</th><th class="mono">ROC-AUC</th><th class="mono">PR-AUC</th></tr>
+			<tr><td>Logistic regression</td><td class="mono">0.483</td><td class="mono">0.137</td></tr>
+			<tr><td>XGBoost</td><td class="mono">0.527</td><td class="mono">0.183</td></tr>
+		</table>
+		<p class="note" style="margin-top:.9rem">Weak, as expected — shallow diff statistics (size, files touched) don't reliably predict CI outcomes across time. That's the empirical case for a model that reads the actual code.</p>
+	</section>
+	<section>
+		<h2>Next</h2>
+		<ul class="roadmap">
+			<li>Fine-tune CodeBERT on the full diff text, evaluate against this baseline</li>
+			<li>Benchmark against a zero-shot LLM prompt — accuracy and cost/latency</li>
+			<li>Ship the fine-tuned model behind a FastAPI service and a GitHub Action</li>
+			<li>Stretch: a fine-tuned LLM PR-review agent (SFT + DPO)</li>
+		</ul>
+	</section>
+	<footer>Preflight — fine-tuned CI-risk prediction.</footer>
+</div>
+</body>
+</html>
