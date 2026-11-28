@@ -30,6 +30,7 @@ Use the supplied trained CPU baseline artifact directory with `PREFLIGHT_ARTIFAC
 For GPU install `pip install -r requirements-model.txt`. Open `notebooks/preflight_v3_train_hybrid.ipynb` in Colab; choose GPU, run all, mount Drive, and read the existing model-ready JSONL files. Writes only a unique new directory under `preflight/models/v3/`. Copy the entire selected run directory to local trusted storage. Set `PREFLIGHT_ARTIFACT_DIR` to that directory and optionally `PREFLIGHT_CKPT_PATH` (defaults to `codebert_v3.pt` inside it); keep calibration and model from same run. `PREFLIGHT_MODEL_NAME` defaults to `microsoft/codebert-base`. First startup with weights needs access to the Hugging Face model/tokenizer or cached files. Restart after changing artifacts. `PREFLIGHT_ENABLE_LLM=1` plus `OPENAI_API_KEY` opts in to explanations; `PREFLIGHT_LLM_BASE_URL` and `PREFLIGHT_LLM_MODEL` configurable.
 
 ### Measured CPU baseline (581 test records)
+The measured CPU baseline metrics are included in `docs/baseline-metrics.json` and served by `/api/metrics` when no configured run metrics are present. The `metrics_source` field distinguishes the two. Published metrics do not imply that trained weights are loaded. Extract the trusted baseline archive saved separately under `preflight/models/v3/` in the project Google Drive to use its trained weights.
 | Model | ROC-AUC | AP | Precision | Recall | F1 |
 |---|---:|---:|---:|---:|---:|
 | TF-IDF + Logistic Regression | 0.7152 | 0.2784 | 0.3026 | 0.5542 | 0.3915 |

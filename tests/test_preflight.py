@@ -98,3 +98,16 @@ def test_dataset_validation(tmp_path):
     (tmp_path/'train_model.jsonl').write_text('{"label":1,"diff_text":"+x=1"}\n')
     assert load_split(tmp_path,'train')==(['+x=1'],[1])
     with pytest.raises(ValueError):load_split(tmp_path,'unknown')
+
+
+def test_metrics_without_models():
+    data=api.get('/api/metrics').json()
+    assert data['metrics_source']=='published_cpu_baseline'
+    assert data['counts']['test']==581 and 'hybrid' not in data['models']
+
+def test_metrics_prefer_configured_run(tmp_path,monkeypatch):
+    import json
+    tmp_path.joinpath('metrics.json').write_text(json.dumps({'available':True,'models':{'hybrid':{'roc_auc':.8}}}))
+    monkeypatch.setenv('PREFLIGHT_ARTIFACT_DIR',str(tmp_path))
+    data=api.get('/api/metrics').json()
+    assert data['metrics_source']=='configured_run' and 'hybrid' in data['models']

@@ -83,8 +83,13 @@ def schema():
 def metrics():
     import json
     path=Path(os.getenv('PREFLIGHT_ARTIFACT_DIR','models/v3'))/'metrics.json'
-    try: return json.loads(path.read_text())
-    except (OSError,ValueError): return {'available':False,'models':{}}
+    try:
+        return {**json.loads(path.read_text(encoding='utf-8')), 'metrics_source':'configured_run'}
+    except (OSError, ValueError, TypeError):
+        try:
+            return {**json.loads((ROOT/'docs/baseline-metrics.json').read_text(encoding='utf-8')), 'metrics_source':'published_cpu_baseline'}
+        except (OSError, ValueError, TypeError):
+            return {'available':False,'models':{}}
 
 @app.get('/api/history')
 def history(request: Request):
