@@ -1,261 +1,115 @@
-"""Preflight Dataset Explorer — read-only FastAPI backend.
-
-Serves the REAL mined dataset (data/processed/{train,val,test}.jsonl plus
-the hand-engineered XGBoost features in {train,val,test}_features.csv).
-
-No ML/training logic lives here and nothing here modifies the dataset.
-Run from the repo root:
-
-    uvicorn api.main:app --reload
-"""
-import ast
-import csv
-import json
-from functools import lru_cache
+import os
 from pathlib import Path
-
-from fastapi import FastAPI, HTTPException, Query
+from functools import lru_cache
+import importlib
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, field_validator
+from src.preflight.predictor import predict
+from src.preflight.static import analyze
 
-ROOT = Path(__file__).resolve().parent.parent
-PROCESSED = ROOT / "data" / "processed"
-FRONTEND = ROOT / "frontend"
+ROOT = Path(__file__).resolve().parents[1]
+app = FastAPI(title='Preflight v3',version='3.0.0')
 
-SPLITS = ("train", "val", "test")
+class SourceFile(BaseModel):
+    path: str = Field(min_length=1,max_length=1024)
+    content: str = Field(max_length=200_000)
 
-FEATURE_COLUMNS = [
-    "num_files_changed",
-    "lines_added",
-    "lines_deleted",
-    "total_lines_changed",
-    "touches_test_file",
-    "num_file_extensions",
-    "diff_char_length",
-]
+class Prediction(BaseModel):
+    diff: str = Field(max_length=300_000)
+    files: list[SourceFile | str] = Field(default_factory=list,max_length=50)
+    repo: str | None = Field(default=None,max_length=300)
+    pr_number: int | None = Field(default=None,ge=1)
 
-# label convention used by scripts/mine_data.py: 0 = CI passed, 1 = CI failed
-LABEL_NAMES = {0: "PASS", 1: "FAIL"}
+    @field_validator('files')
+    @classmethod
+    def total_size(cls, files):
+        if sum(len(f.content) for f in files if isinstance(f,SourceFile)) > 500_000:
+            raise ValueError('file content exceeds aggregate limit')
+        return files
 
+    def sources(self):
+        return [f.model_dump() for f in self.files if isinstance(f,SourceFile)]
 
-def _load_split(split: str) -> list[dict]:
-    records = []
-    with open(PROCESSED / f"{split}.jsonl", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            rec = json.loads(line)
-            rec["split"] = split
-            records.append(rec)
-    return records
+@app.get('/health')
+def health():
+    root=Path(os.getenv('PREFLIGHT_ARTIFACT_DIR','models/v3'))
+    return {'status':'healthy','version':'3.0.0','checkpoint_present':Path(os.getenv('PREFLIGHT_CKPT_PATH',str(root/'codebert_v3.pt'))).is_file(),'tfidf_present':(root/'tfidf.joblib').is_file()}
 
+@app.post('/predict')
+def prediction(payload: Prediction):
+    if not payload.diff.strip() and not payload.sources():
+        raise HTTPException(400,'Provide nonempty diff or complete source files.')
+    return predict(payload.diff,payload.sources())
 
-def _load_features() -> dict[tuple[str, int], dict]:
-    feats: dict[tuple[str, int], dict] = {}
-    for split in SPLITS:
-        path = PROCESSED / f"{split}_features.csv"
-        with open(path, newline="", encoding="utf-8") as f:
-            for row in csv.DictReader(f):
-                key = (row["repo"], int(row["pr_number"]))
-                feats[key] = {c: int(row[c]) for c in FEATURE_COLUMNS}
-    return feats
+@app.post('/static')
+def static(payload: Prediction):
+    if not payload.diff.strip() and not payload.sources(): raise HTTPException(400,'No input.')
+    return {'errors':analyze(payload.diff,payload.sources())}
 
+@lru_cache(maxsize=1)
+def legacy():
+    # Original module is preserved by the overlay installer and imported only on demand.
+    try: return importlib.import_module('api.legacy_explorer')
+    except (OSError,ImportError,ValueError): return None
 
-print("Loading Preflight dataset into memory...")
-RECORDS: list[dict] = [r for s in SPLITS for r in _load_split(s)]
-FEATURES = _load_features()
-BY_ID = {(r["repo"], int(r["pr_number"])): r for r in RECORDS}
-print(f"Loaded {len(RECORDS)} records, {len(FEATURES)} feature rows.")
-
-
-def sample_summary(rec: dict) -> dict:
-    feat = FEATURES.get((rec["repo"], int(rec["pr_number"])), {})
-    return {
-        "repo": rec["repo"],
-        "pr_number": rec["pr_number"],
-        "label": rec["label"],
-        "ci_outcome": LABEL_NAMES.get(rec["label"], str(rec["label"])),
-        "created_at": rec.get("created_at"),
-        "head_sha": rec.get("head_sha"),
-        "split": rec.get("split"),
-        **feat,
-    }
-
-
-def parse_checks(rec: dict) -> list[dict]:
-    raw = rec.get("checks") or []
-    if isinstance(raw, str):
-        try:
-            raw = ast.literal_eval(raw)
-        except (SyntaxError, ValueError):
-            return []
-    if not isinstance(raw, list):
-        return []
-    return [
-        {"name": c.get("name"), "conclusion": c.get("conclusion")}
-        for c in raw
-        if isinstance(c, dict)
-    ]
-
-
-app = FastAPI(title="Preflight Dataset Explorer API")
-
-
-@app.get("/api/stats")
+@app.get('/api/stats')
 def stats():
-    total = len(RECORDS)
-    repos = sorted({r["repo"] for r in RECORDS})
-    passed = sum(1 for r in RECORDS if r["label"] == 0)
-    failed = sum(1 for r in RECORDS if r["label"] == 1)
-    missing_label = sum(1 for r in RECORDS if r.get("label") is None)
-    missing_diff = sum(1 for r in RECORDS if not (r.get("diff_text") or "").strip())
-    seen_ids, dup_ids = set(), 0
-    for r in RECORDS:
-        key = (r["repo"], int(r["pr_number"]))
-        if key in seen_ids:
-            dup_ids += 1
-        seen_ids.add(key)
-    seen_diffs, dup_diffs = set(), 0
-    for r in RECORDS:
-        d = r.get("diff_text") or ""
-        if d in seen_diffs:
-            dup_diffs += 1
-        seen_diffs.add(d)
+    m=legacy()
+    if m: return m.stats()
+    return {'available':False,'total_samples':0,'message':'Optional dataset explorer files are not installed.'}
 
-    feat_rows = [FEATURES[k] for k in BY_ID if k in FEATURES]
-    n_feat = len(feat_rows) or 1
-    avg = lambda c: round(sum(f[c] for f in feat_rows) / n_feat, 1)
-
-    by_split: dict[str, dict] = {}
-    for split in SPLITS:
-        rows = [r for r in RECORDS if r.get("split") == split]
-        f = sum(1 for r in rows if r["label"] == 1)
-        by_split[split] = {
-            "samples": len(rows),
-            "passed": sum(1 for r in rows if r["label"] == 0),
-            "failed": f,
-            "fail_rate": round(100 * f / len(rows), 1) if rows else 0.0,
-        }
-
-    return {
-        "total_samples": total,
-        "num_repositories": len(repos),
-        "passed": passed,
-        "failed": failed,
-        "missing_label": missing_label,
-        "fail_rate": round(100 * failed / total, 1) if total else 0.0,
-        "avg_files_changed": avg("num_files_changed"),
-        "avg_lines_added": avg("lines_added"),
-        "avg_lines_deleted": avg("lines_deleted"),
-        "quality": {
-            "usable_samples": total - missing_diff - missing_label,
-            "missing_diff": missing_diff,
-            "missing_ci_outcome": missing_label,
-            "duplicate_pr_ids": dup_ids,
-            "duplicate_diffs": dup_diffs,
-        },
-        "by_split": by_split,
-    }
-
-
-@app.get("/api/repositories")
+@app.get('/api/repositories')
 def repositories():
-    out = []
-    for repo in sorted({r["repo"] for r in RECORDS}):
-        rows = [r for r in RECORDS if r["repo"] == repo]
-        failed = sum(1 for r in rows if r["label"] == 1)
-        out.append(
-            {
-                "repo": repo,
-                "samples": len(rows),
-                "passed": len(rows) - failed,
-                "failed": failed,
-                "fail_rate": round(100 * failed / len(rows), 1) if rows else 0.0,
-            }
-        )
-    out.sort(key=lambda d: d["samples"], reverse=True)
-    return out
+    m=legacy(); return m.repositories() if m else []
 
+@app.get('/api/samples')
+def samples(repo:str|None=None,label:int|None=None,search:str|None=None,split:str|None=None,sort:str='created_at',order:str='desc',page:int=1,page_size:int=20):
+    if page<1 or not 1<=page_size<=200: raise HTTPException(422,'Invalid pagination.')
+    m=legacy(); return m.samples(repo,label,search,split,sort,order,page,page_size) if m else {'total':0,'page':page,'page_size':page_size,'items':[]}
 
-@app.get("/api/samples")
-def samples(
-    repo: str | None = None,
-    label: int | None = None,
-    search: str | None = None,
-    split: str | None = None,
-    sort: str = "created_at",
-    order: str = "desc",
-    page: int = Query(default=1, ge=1),
-    page_size: int = Query(default=20, ge=1, le=200),
-):
-    rows = [sample_summary(r) for r in RECORDS]
-    if repo:
-        rows = [r for r in rows if r["repo"] == repo]
-    if label is not None:
-        rows = [r for r in rows if r["label"] == label]
-    if split:
-        rows = [r for r in rows if r.get("split") == split]
-    if search:
-        q = search.lower()
-        rows = [
-            r
-            for r in rows
-            if q in r["repo"].lower()
-            or q in str(r["pr_number"])
-            or q in (r.get("head_sha") or "").lower()
-        ]
-    if sort in sample_summary(RECORDS[0]):
-        rows.sort(key=lambda r: (r.get(sort) is None, r.get(sort)),
-                  reverse=(order == "desc"))
-    total = len(rows)
-    start = (page - 1) * page_size
-    return {"total": total, "page": page, "page_size": page_size,
-            "items": rows[start:start + page_size]}
+@app.get('/api/samples/by-id')
+def sample(repo:str,pr_number:int):
+    m=legacy()
+    if not m: raise HTTPException(404,'Dataset unavailable.')
+    return m.sample_detail(repo,pr_number)
 
+@app.get('/api/features/schema')
+def schema():
+    m=legacy(); return m.feature_schema() if m else {'features':[],'available':False}
 
-@app.get("/api/samples/by-id")
-def sample_detail(repo: str, pr_number: int):
-    rec = BY_ID.get((repo, pr_number))
-    if rec is None:
-        raise HTTPException(status_code=404, detail="Sample not found")
-    feat = FEATURES.get((repo, pr_number), {})
-    diff = rec.get("diff_text") or ""
-    return {
-        **sample_summary(rec),
-        "checks": parse_checks(rec),
-        "num_checks": len(parse_checks(rec)),
-        "diff_text": diff,
-        "diff_lines": diff.count("\n") + (1 if diff else 0),
-        "diff_preview_truncated": len(diff) > 200_000,
-    }
+@app.get('/api/metrics')
+def metrics():
+    import json
+    path=Path(os.getenv('PREFLIGHT_ARTIFACT_DIR','models/v3'))/'metrics.json'
+    try: return json.loads(path.read_text())
+    except (OSError,ValueError): return {'available':False,'models':{}}
 
+@app.get('/api/history')
+def history(request: Request):
+    # Opt-in local UI history is stored in the browser, not on a shared server.
+    return {'items':[],'storage':'client-local'}
 
-@app.get("/api/features/schema")
-def feature_schema():
-    return {
-        "source": "scripts/extract_features.py :: parse_diff_features",
-        "model": "XGBoost baseline (scripts/train_xgboost.py)",
-        "features": [
-            {"name": "num_files_changed",
-             "description": "Distinct file paths in 'diff --git' headers"},
-            {"name": "lines_added",
-             "description": "Lines starting with '+' (excluding '+++')"},
-            {"name": "lines_deleted",
-             "description": "Lines starting with '-' (excluding '---')"},
-            {"name": "total_lines_changed",
-             "description": "lines_added + lines_deleted"},
-            {"name": "touches_test_file",
-             "description": "1 if any changed path contains 'test', else 0"},
-            {"name": "num_file_extensions",
-             "description": "Distinct file extensions touched"},
-            {"name": "diff_char_length",
-             "description": "Raw diff_text length in characters"},
-        ],
-    }
-
-
-# Serve the explorer UI (frontend/index.html) at / — API routes above take precedence.
-@app.get("/", include_in_schema=False)
+@app.get('/',include_in_schema=False)
 def index():
-    return FileResponse(FRONTEND / "index.html")
+    dist=ROOT/'frontend/dist/index.html'
+    if dist.is_file(): return FileResponse(dist)
+    old=ROOT/'frontend/legacy.html'
+    if old.is_file(): return FileResponse(old)
+    return {'message':'Build frontend with npm run build; API docs at /docs.'}
+
+@app.get('/legacy',include_in_schema=False)
+def old_index():
+    p=ROOT/'frontend/legacy.html'
+    if not p.is_file(): raise HTTPException(404,'Legacy UI unavailable.')
+    return FileResponse(p)
+
+@app.get('/data.bundle.js',include_in_schema=False)
+def data_bundle():
+    p=ROOT/'frontend/data.bundle.js'
+    if not p.is_file(): raise HTTPException(404,'Bundle unavailable.')
+    return FileResponse(p,media_type='application/javascript')
+
+if (ROOT/'frontend/dist/assets').is_dir():
+    app.mount('/assets',StaticFiles(directory=ROOT/'frontend/dist/assets'),name='assets')
